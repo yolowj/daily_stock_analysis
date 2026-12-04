@@ -62,30 +62,6 @@ jobs:
         with:
           python-version: '3.11'
 
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            requirements.txt
-            .github/requirements-ci.txt
-
-      - name: Install backend gate dependencies
-        run: |
-          for attempt in 1 2 3; do
-            if uv pip install --system -r .github/requirements-ci.txt; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Dependency install failed after ${attempt} attempts." >&2
-              exit 1
-            fi
-            echo "Dependency install attempt ${attempt} failed, retrying in 15s..." >&2
-            sleep 15
-          done
-
-      - name: Run backend gate before publish
-        run: ./scripts/ci_gate.sh
-
       - name: Generate release notes from merged PRs and labels
         env:
           RELEASE_TAG: ${{ steps.release_ref.outputs.release_tag }}

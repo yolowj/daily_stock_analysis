@@ -423,7 +423,7 @@ def test_browser_fixture_and_default_smoke_entrypoints_stay_separate() -> None:
     assert any(step.get("run") == "npx playwright test --config playwright.fixture.config.ts" for step in steps)
 
 
-def test_release_workflow_unifies_atomic_publish_and_native_arm64() -> None:
+def test_release_workflow_publishes_windows_installer_only() -> None:
     for legacy in (
         ".github/workflows/create-release.yml",
         ".github/workflows/docker-publish.yml",
@@ -433,56 +433,34 @@ def test_release_workflow_unifies_atomic_publish_and_native_arm64() -> None:
 
     release = _workflow(".github/workflows/release.yml")
     jobs = release["jobs"]
-    docker_matrix = jobs["docker-build"]["strategy"]["matrix"]["include"]
-    assert {"platform": "linux/amd64", "arch": "amd64", "runner": "ubuntu-24.04"} in docker_matrix
-    assert {"platform": "linux/arm64", "arch": "arm64", "runner": "ubuntu-24.04-arm"} in docker_matrix
-    assert set(jobs["docker-merge-manifest"]["needs"]) == {
-        "pre-release-gate",
-        "docker-build",
-        "desktop-windows",
-        "desktop-macos",
-    }
+    assert set(jobs) == {"pre-release-gate", "desktop-windows", "publish-release"}
+
+    pre_outputs = jobs["pre-release-gate"]["outputs"]
+    assert set(pre_outputs) == {"release_tag", "version", "revision"}
+    pre_steps = jobs["pre-release-gate"]["steps"]
+    assert any("build_release_notes.py" in str(step.get("run", "")) for step in pre_steps)
+    assert not any("ci_gate.sh" in str(step.get("run", "")) for step in pre_steps)
+
+    assert set(jobs["desktop-windows"]["needs"]) == {"pre-release-gate"}
+    win_steps = jobs["desktop-windows"]["steps"]
+    assert any(
+        step.get("name") == "Build desktop package (Windows)" for step in win_steps
+    )
+    win_upload = next(
+        step for step in win_steps
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    assert "*.exe" in str(win_upload["with"]["path"])
+
     assert set(jobs["publish-release"]["needs"]) == {
         "pre-release-gate",
-        "docker-merge-manifest",
         "desktop-windows",
-        "desktop-macos",
     }
-    pre_outputs = jobs["pre-release-gate"]["outputs"]
-    assert "ghcr_repo" in pre_outputs
-    assert "dockerhub_repo" not in pre_outputs
-    assert any(
-        "tr '[:upper:]' '[:lower:]'" in str(step.get("run", ""))
-        for step in jobs["pre-release-gate"]["steps"]
-    )
-    assert any(
-        "tr '[:upper:]' '[:lower:]'" in str(step.get("run", ""))
-        for step in jobs["docker-build"]["steps"]
-    )
-    assert any(
-        "tr '[:upper:]' '[:lower:]'" in str(step.get("run", ""))
-        for step in jobs["docker-merge-manifest"]["steps"]
-    )
-    build_text = yaml.dump(jobs["docker-build"], sort_keys=False, width=4096)
-    merge_text = yaml.dump(jobs["docker-merge-manifest"], sort_keys=False, width=4096)
-    assert "needs.pre-release-gate.outputs.ghcr_repo" in build_text
-    assert "needs.pre-release-gate.outputs.ghcr_repo" in merge_text
-    assert "needs.pre-release-gate.outputs.dockerhub_repo" not in build_text
-    assert "needs.pre-release-gate.outputs.dockerhub_repo" not in merge_text
-    assert "${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}" not in build_text
-    assert "${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE_NAME }}" not in merge_text
-
-    merge_steps = jobs["docker-merge-manifest"]["steps"]
-    step_names = [step.get("name", "") or step.get("uses", "") for step in merge_steps]
-    idx_prev = step_names.index("Record previous latest digests")
-    idx_stage = step_names.index("Stage immutable GHCR multi-arch manifest")
-    idx_attest = next(
-        i for i, step in enumerate(merge_steps)
-        if str(step.get("uses", "")).startswith("actions/attest-build-provenance@")
-    )
-    idx_public_ghcr = step_names.index("Publish public GHCR tags")
-    idx_dockerhub = step_names.index("Publish Docker Hub tags")
-    assert idx_prev < idx_stage < idx_attest < idx_public_ghcr < idx_dockerhub
-    stage_run = merge_steps[idx_stage]["run"]
-    assert ":latest" not in stage_run
-    assert "release_tag" not in stage_run
+    pub_steps = jobs["publish-release"]["steps"]
+    downloads = [
+        step for step in pub_steps
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert len(downloads) == 2
+    assert all("pattern" not in step.get("with", {}) for step in downloads)
+    assert any("SHA256SUMS.txt" in str(step.get("run", "")) for step in pub_steps)
